@@ -281,7 +281,7 @@ CREATE TABLE reservation (
 
 ### payment (Mock PG 단계)
 
-결제를 접수할 때 PG를 호출하기 전에 먼저 저장합니다(I4). API의 `paymentId`가 이 테이블의 ID입니다.
+결제를 접수할 때 PG를 호출하기 전에 먼저 저장합니다(I4, I5). API의 `paymentId`가 이 테이블의 ID입니다.
 
 ```sql
 CREATE TABLE payment (
