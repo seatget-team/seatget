@@ -6,3 +6,5 @@
 - [AI 작업 환경](ai-context.md)
 - [기술 결정 기록](adr/README.md)
 - [작업 기록 템플릿](work-log-template.md)
+- [데이터 모델과 ERD](erd.md)
+- [좌석 상태 모델](state-model.md)
