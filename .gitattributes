@@ -1,2 +1,2 @@
-mvnw text eol=lf
-mvnw.cmd text eol=crlf
+/backend/gradlew text eol=lf
+/backend/gradlew.bat text eol=crlf

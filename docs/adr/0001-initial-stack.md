@@ -16,6 +16,8 @@
 | AI 컨텍스트 | Git 서브모듈, Markdown, Node.js 동기화 |
 | 협업 | GitHub Free의 공개 저장소 두 개와 Wiki |
 
+백엔드 빌드 도구 변경은 [ADR 0003](0003-gradle-wrapper.md)에서 다룹니다.
+
 Flyway, 실제 DB 연동, 예매 통합 테스트, k6 시나리오는 좌석 모델과 API를 구현하는 단계에서 연결합니다.
 
 ## MySQL 선택 근거

@@ -1,6 +1,8 @@
 node_modules/
 dist/
 target/
+/backend/.gradle/
+/backend/build/
 .env
 .env.*
 !.env.example
