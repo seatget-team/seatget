@@ -48,7 +48,8 @@ stateDiagram-v2
 - 만료 시각은 선점 트랜잭션을 시작할 때 DB에서 `NOW(3)`을 한 번 읽고 선점 시간을 더해 계산합니다. 같은 값을 `seat_hold.expires_at`과 `showtime_seat.hold_expires_at`에 함께 저장합니다. 선점 시간은 기본 5분이고, 실험에서는 10초까지 줄일 수 있습니다.
 - **판정 시각이 `expires_at`보다 앞서면 유효**하고, 같거나 늦으면 만료입니다. API 명세와 같은 기준입니다.
 - 판정 시각은 서버 시계가 아니라 DB의 `NOW(3)`을 씁니다.
-- MySQL의 `NOW()`는 문장이 시작된 시각을 돌려줍니다. 그래서 잠금을 기다린 요청도 기다리기 전 시각으로 판단됩니다. 실험 보고서에는 "판정 시각 = 문장 시작 시각"이라고 적습니다.
+- **판정 시각은 잠금을 얻은 뒤 상태를 바꾸는 시점입니다.** API 명세의 "쓰기 요청은 변경 시점에 판단"과 같은 기준입니다.
+- MySQL의 `NOW()`는 문장이 시작된 시각을 돌려줍니다. 그래서 조건부 UPDATE의 `NOW(3)`만으로는, 만료 직전에 시작해 잠금을 기다리다 만료 뒤에 잠금을 얻은 요청도 통과할 수 있습니다. 이를 막기 위해 확정과 결제 접수는 UPDATE가 1행이면 같은 트랜잭션에서 **새 문장으로 `NOW(3)`을 다시 읽어** 만료 시각과 비교하고, 만료됐으면 롤백한 뒤 `409 HOLD_EXPIRED`를 돌려줍니다. (시나리오 2)
 - 만료된 `HELD`는 배치가 정리하기 전이라도 만료된 것으로 봅니다. 조회에서는 빈 좌석으로 보여 주고, 선점 요청은 바로 인수할 수 있습니다.
 - 만료된 선점으로 결제를 시작하거나 확정하면 API 명세대로 `409 HOLD_EXPIRED`를 돌려줍니다. 선점이 끝나기 직전에 결제를 시작한 경우의 최종 처리 규칙은 Y1 실험 결과를 보고 정합니다.
 
@@ -56,14 +57,23 @@ stateDiagram-v2
 
 상태는 모두 **현재 상태를 조건에 건 UPDATE**로 바꿉니다. 바뀐 행이 0개면 다른 요청이 먼저 바꾼 것이므로, 롤백하고 409를 돌려줍니다. 같은 `showtime_seat` 행을 바꾸려는 트랜잭션들은 InnoDB 행 잠금 때문에 차례로 실행되고, 뒤에 실행된 UPDATE는 앞선 트랜잭션이 커밋한 값을 다시 읽어서 조건을 판단합니다.
 
+**선점 ID로 들어오는 요청은 소유자부터 확인합니다.** 반환, 확정, 결제 접수는 다른 처리보다 먼저 `holdId`로 `seat_hold`를 조회해 `holder_id`가 요청자와 같은지 확인합니다. 선점이 없거나 다른 사람의 선점이면 `404 HOLD_NOT_FOUND`를 돌려줍니다. 아래 표의 응답은 모두 이 확인을 통과한 뒤의 결과입니다.
+
 | 동작 | API | 좌석 상태 | 0행일 때 |
 | --- | --- | --- | --- |
 | 선점 | `POST /showtimes/{id}/holds` | AVAILABLE 또는 만료된 HELD → HELD | `409 SEAT_UNAVAILABLE` |
 | 선점 반환 | `DELETE /holds/{id}` | HELD → AVAILABLE | 이미 끝난 본인 선점이면 `204`, 결제 중이거나 확정됐으면 `409 HOLD_NOT_RELEASABLE` |
 | 직접 확정 | `PUT /holds/{id}/confirmation` | HELD → CONFIRMED | 기존 예약이 있으면 `200`, 없으면 `409 HOLD_EXPIRED` 또는 `HOLD_NOT_CONFIRMABLE` |
 | 만료 정리 | 배치 | 만료된 HELD → AVAILABLE | 건너뜀 |
-| 결제 접수 | `POST /holds/{id}/payments` | HELD → PAYMENT_PENDING | `409 HOLD_EXPIRED` 또는 `HOLD_NOT_PAYABLE` |
+| 결제 접수 | `POST /holds/{id}/payments` | HELD → PAYMENT_PENDING | 아래 순서로 구분 |
 | 승인 처리 | 통지와 재조회 공통 | PAYMENT_PENDING → CONFIRMED | 이미 처리된 결제 |
+
+결제 접수가 0행이면 이 순서로 응답을 정합니다.
+
+1. 같은 키, 같은 요청의 재전송은 멱등 키 단계에서 걸러져 처음 응답(`202`, `paymentId`)을 그대로 돌려줍니다. 그래서 UPDATE까지 오지 않습니다.
+2. 다른 키로 들어왔는데 이 선점에 이미 결제가 있으면 `409 PAYMENT_ALREADY_EXISTS`와 기존 `paymentId`를 돌려줍니다.
+3. 선점이 만료됐으면 `409 HOLD_EXPIRED`를 돌려줍니다.
+4. 그 밖의 경우(반환·확정된 선점 등)는 `409 HOLD_NOT_PAYABLE`을 돌려줍니다.
 
 ## 경합 시나리오
 
@@ -73,7 +83,7 @@ stateDiagram-v2
 
 | 단계 | 쿼리 | 읽는 행 | 바꾸는 행 |
 | --- | --- | --- | --- |
-| 트랜잭션 전 | 좌석을 찾고, 없으면 `404 SEAT_NOT_FOUND` | `showtime_seat` 1행 (잠금 없음) | - |
+| 트랜잭션 전 | 회차가 없으면 `404 SHOWTIME_NOT_FOUND`, 회차는 있는데 그 좌석이 없으면 `404 SEAT_NOT_FOUND` | `showtime` 1행, `showtime_seat` 1행 (잠금 없음) | - |
 | BEGIN | | | |
 | ① | 멱등 키 저장 | - | `idempotency_record` 1행 INSERT |
 | ② | 선점 이력 생성 | - | `seat_hold` 1행 INSERT |
@@ -109,9 +119,10 @@ WHERE showtime_seat_id = :showtimeSeatId
 | --- | --- | --- | --- |
 | BEGIN | | | |
 | ① | 좌석 조건부 UPDATE | `showtime_seat` 1행 (배타 잠금) | `showtime_seat` 1행 |
+| ①-1 | 잠금을 얻은 뒤 만료 시각 재확인 | `showtime_seat` 1행 (이미 잠금 보유) | - |
 | ② | 선점 이력 확정 | - | `seat_hold` 1행 |
 | ③ | 예약 생성 | - | `reservation` 1행 INSERT |
-| COMMIT | ①이 0행이면 롤백하고 원인을 판단 (시나리오 3) | | |
+| COMMIT | ①이 0행이면 롤백하고 원인을 판단 (시나리오 3). ①-1에서 만료면 롤백하고 `409 HOLD_EXPIRED` | | |
 
 ```sql
 -- ① 만료되지 않은 현재 선점만 확정
@@ -120,20 +131,30 @@ SET status = 'CONFIRMED', version = version + 1
 WHERE current_hold_id = :holdId AND status = 'HELD'
   AND hold_expires_at > NOW(3);
 
+-- ①-1 1행일 때, 새 문장으로 잠금을 얻은 뒤의 시각과 비교
+SELECT NOW(3) < hold_expires_at AS still_valid
+FROM showtime_seat WHERE id = :showtimeSeatId;
+-- still_valid가 거짓이면 ROLLBACK 후 409 HOLD_EXPIRED
+
 -- ②
 UPDATE seat_hold SET status = 'CONFIRMED'
 WHERE id = :holdId AND status = 'HELD';
 ```
 
+- ①의 `NOW(3)`은 문장이 시작된 시각이라, 만료 직전에 시작해 잠금을 기다린 요청이 만료 뒤에 잠금을 얻어도 통과할 수 있습니다. 예를 들어 다른 요청이 같은 행을 잠깐 잠갔다가 롤백한 경우입니다. ①-1은 새 문장이라 `NOW(3)`이 잠금을 얻은 뒤의 시각이고, 이 값으로 다시 판단합니다.
+- ①이 이미 이 행의 배타 잠금을 쥐고 있어서 ①-1은 잠금을 더 기다리지 않습니다. 비관적 잠금(`SELECT ... FOR UPDATE`)을 따로 쓰지 않으므로 기준 구현은 그대로 조건부 UPDATE입니다.
+- **Y1 기대 결과:** 만료 직전에 시작했지만 만료 뒤에 잠금을 얻은 확정·결제 접수 요청은 `409 HOLD_EXPIRED`입니다.
+
 **결제 접수** (Mock PG 단계)
 
-한 트랜잭션에서 좌석과 `seat_hold`를 `PAYMENT_PENDING`으로 바꾸고, `payment`를 `REQUESTED`로 저장한 뒤 커밋합니다. Mock PG는 **커밋한 다음에** 호출합니다(I4, I5).
+한 트랜잭션에서 좌석과 `seat_hold`를 `PAYMENT_PENDING`으로 바꾸고, `payment`를 `REQUESTED`로 저장한 뒤 커밋합니다. 좌석 UPDATE가 1행이면 직접 확정과 같은 방식으로 만료 시각을 한 번 더 확인합니다. Mock PG는 **커밋한 다음에** 호출합니다(I4, I5).
 
 ```sql
 UPDATE showtime_seat
 SET status = 'PAYMENT_PENDING', version = version + 1
 WHERE current_hold_id = :holdId AND status = 'HELD'
   AND hold_expires_at > NOW(3);
+-- 1행이면 직접 확정의 ①-1과 같은 재확인
 ```
 
 **만료 정리 배치**
@@ -165,6 +186,7 @@ WHERE id = :holdId AND status = 'HELD';
 
 | 단계 | 동작 |
 | --- | --- |
+| ⓪ | `holdId`로 `seat_hold`를 조회해 요청자가 소유자인지 확인합니다. 선점이 없거나 다른 사람의 선점이면 `404 HOLD_NOT_FOUND`입니다. |
 | ① | `hold_id`로 `reservation`을 조회합니다(잠금 없음). 있으면 같은 `reservationId`로 `200`을 돌려줍니다. |
 | ② | 없으면 시나리오 2의 확정 트랜잭션을 실행합니다. 성공하면 `201`입니다. |
 | ③ | ②의 UPDATE가 0행이면 롤백한 뒤 `reservation`을 **새로 읽어서** 다시 조회합니다. 있으면 `200`입니다. |

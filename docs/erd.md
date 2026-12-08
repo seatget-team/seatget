@@ -4,7 +4,7 @@
 - 상태 전이와 불변식: [좌석 상태 모델](state-model.md)
 - 결정 근거: [ADR 0002](adr/0002-showtime-seat-model.md)
 
-테이블과 컬럼 이름은 API 명세에서 쓰는 용어(showtime, auditorium, hold)를 따릅니다. DB는 MySQL을 기준으로 합니다. 첫 시연에서는 `payment`와 `idempotency_record`를 뺀 나머지 테이블을 사용하고, 이 두 테이블은 Mock PG 단계와 요청 재전송 처리에 대비해 미리 정의해 둡니다.
+테이블과 컬럼 이름은 API 명세에서 쓰는 용어(showtime, auditorium, hold)를 따릅니다. DB는 MySQL을 기준으로 합니다. 첫 시연에서는 `payment`를 뺀 나머지 테이블을 사용합니다. 선점 응답이 유실되면 같은 `Idempotency-Key`로 다시 요청하므로 `idempotency_record`도 첫 시연에 포함하고, `payment`만 Mock PG 단계에 대비해 미리 정의해 둡니다.
 
 ## ERD
 
