@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping(ShowtimeController.PATH)
-@Profile("local-showtime")
+@Profile("local-showtime & !local-mysql")
 class ShowtimeController {
 
 	static final String PATH = "/api/v1/showtimes";
